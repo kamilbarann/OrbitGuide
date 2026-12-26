@@ -1,191 +1,97 @@
 # OrbitGuide
 
-**AI-powered Space Law Assistant**
+OrbitGuide answers questions about space law in Polish. It uses retrieval-augmented generation (RAG) to search a collection of mostly English PDFs and shows readers which pages the model saw.
 
-> Built at **BITEhack 2026** hackathon by team **Umiski** | Category: Artificial Intelligence
+**BITEhack 2026 · Team Umiski · Artificial Intelligence**
 
----
+## My contribution
 
-## About
+I’m Kamil Baran. My part of the hackathon was connecting document search to a working chat and designing a way to check its answers.
 
-OrbitGuide is a **RAG (Retrieval Augmented Generation)** application that answers questions about space law. It analyses regulatory documents from organisations such as NASA, ESA, UNOOSA, and ITU, then generates answers with source citations.
+- **[Retrieval and generation](src/brain.py)** — I built the initial LangChain pipeline to retrieve passages from Chroma and pass them to the model. I wrote a prompt that asked the model to distinguish an unrelated question from one the documents could not answer.
+- **[Chat interface](app.py)** — I connected the pipeline to a Streamlit chat and used session state to preserve the conversation across reruns.
+- **[Answer evaluation](src/eval.py)** — I wrote the first model-based checks for faithfulness and relevance. Separating them lets us identify answers that address the question but make claims the retrieved text does not support.
 
-### Key Features
-- **Semantic search** across a corpus of legal documents
-- **LLM-generated answers** (Groq / Llama 3.1) with cited sources & page numbers
-- **Confidence indicator** based on the number of unique source documents
-- **Query expansion** (PL + EN) for better retrieval
-- **Conversation memory** — the LLM retains the last 3 exchanges for follow-up questions
-- **Domain filtering** — small-talk detector and out-of-domain guard
+The current code includes the team’s later work on bilingual query expansion, Groq integration, the interface and checks for off-topic questions.
 
----
+## Corpus coverage
 
-## Architecture
+After the hackathon, I added an [offline check](src/corpus.py) that runs the [ingestion](src/ingestion.py) loader and splitter on the [12 included PDFs](data/). Four of them produced no searchable text.
 
-```
-┌─────────────────┐     ┌──────────────────┐     ┌───────────────┐
-│   PDF Documents │────▶│   Ingestion      │────▶│   ChromaDB    │
-│   (NASA, ESA)   │     │   (embeddings)   │     │   (vectors)   │
-└─────────────────┘     └──────────────────┘     └───────┬───────┘
-                                                         │
-┌─────────────────┐     ┌──────────────────┐     ┌───────▼───────┐
-│   User          │────▶│   Streamlit UI   │────▶│   Brain RAG   │
-│                 │     │   (app.py)       │     │   (brain.py)  │
-└─────────────────┘     └──────────────────┘     └───────┬───────┘
-                                                         │
-                        ┌──────────────────┐     ┌───────▼───────┐
-                        │   Response       │◀────│   LLM (Groq)  │
-                        │   + sources      │     │   Llama 3.1   │
-                        └──────────────────┘     └───────────────┘
-```
+| Measure | Result with default settings |
+| --- | ---: |
+| PDFs that produced at least one chunk | **8 of 12** |
+| Pages with non-empty extracted text | **276 of 328** |
+| Text chunks available for indexing | **428** |
 
----
+Two of those files are the [Registration Convention](data/Convention_on_Registration_of_Objects_Launched_into_Outer_Space.pdf) and the [Liability Convention](data/Convention_on_International_Liability_for_Damage_Caused_by_Space_Objects.pdf). The loader does not perform OCR. Even a non-empty page can contain extraction errors.
 
-## System Logic
+### A question you can check by hand
 
-### Confidence Score
-The system rates answer confidence based on the number of unique source documents used:
-- **High (100%):** 5 or more unique sources
-- **Medium (60–80%):** 3–4 sources
-- **Low (<60%):** 1–2 sources
+> Czym jest obiekt kosmiczny w świetle prawa?
+>
+> *How does the law define a space object?*
 
-### Conversation Context
-The LLM remembers recent chat history (last 3 exchanges), allowing follow-up questions such as *"What are the costs?"* after asking about registration.
+This question comes from the [evaluation set](src/eval.py). Open the [registration toolkit](data/toolkit_on_good_registration_practices.pdf) at **PDF page 31** (printed page 19). Under *National definition of space objects*, the toolkit reproduces Article I(b) of the Registration Convention. That passage is available to the retriever even though the standalone convention produced no text.
 
-### Domain Filtering
-- **Small-talk detector:** recognises greetings and casual messages, responding naturally without querying the knowledge base.
-- **Out-of-domain guard:** declines questions unrelated to space law.
+This is a manual reference for checking a run. The chat lists the pages supplied to the model. A retrieved page can be unrelated to a particular claim, so check the original document before relying on an answer.
 
----
+## Run locally
 
-## Installation
+### Inspect the corpus and run tests without API keys
 
-### 1. Clone the repository
+Tested with Python 3.13. These commands use a macOS or Linux shell.
 
 ```bash
-git clone https://github.com/kamilbarann/BITEhack2026.git
-cd BITEhack2026
+git clone https://github.com/kamilbarann/OrbitGuide.git
+cd OrbitGuide
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m src.corpus
+python -m unittest discover -s tests -v
 ```
 
-### 2. Create a virtual environment
+The report uses 2,000-character chunks with up to 200 characters of overlap. The counts above used `pypdf 7.4.2`, `langchain-community 0.4.2` and `langchain-text-splitters 1.2.0`. The [tests](tests/) cover extraction, chat history, page references and evaluation with simulated model responses.
 
-```bash
-python -m venv venv
-source venv/bin/activate  # Linux / Mac
-# or: venv\Scripts\activate  # Windows
-```
+### Start the chat
 
-### 3. Install dependencies
+Create a local `.env` from `.env.example`. Set the following values and keep the file out of Git.
 
-```bash
-pip install -r requirements.txt
-```
+| Variable | Purpose |
+| --- | --- |
+| `GOOGLE_API_KEY` | Google embeddings for PDF text and search queries |
+| `GROQ_API_KEY` | Groq access for generation and evaluation |
+| `LLM_MODEL` | Groq model ID for query expansion and answers |
+| `JUDGE_MODEL` | Groq model ID for evaluation only |
 
-### 4. Configure environment variables
-
-```bash
-cp .env.example .env
-```
-
-Required API keys:
-- `GOOGLE_API_KEY` — for embeddings (gemini-embedding-001)
-- `GROQ_API_KEY` — for LLM inference (llama-3.1-8b-instant)
-
----
-
-## Usage
-
-### 1. Index documents (one-time)
+**Indexing replaces `data/chroma_db/`.** Back up an existing index first. Google receives document text and search queries. Groq receives questions, selected passages and recent conversation turns. Live calls may incur charges.
 
 ```bash
 python -m src.ingestion
+python -m streamlit run app.py
 ```
 
-This creates a ChromaDB vector store from the PDF documents in `data/`.
+## How retrieval works
 
-### 2. Run the application
+1. Ingestion embeds PDF chunks with `gemini-embedding-001` and stores them locally in Chroma.
+2. The retriever searches for the original question and model-generated variants in Polish and English. It keeps the first five distinct passages. If the original search fills all five slots, the variants add no context.
+3. The answer prompt includes those passages and up to six previous messages. The chat keeps the source pages with each answer.
 
-```bash
-streamlit run app.py
-```
+An earlier version turned the number of pages into a confidence score. I replaced that score with a [list of PDFs and page numbers](src/brain.py#L182-L196) because the page count alone tells us nothing about whether the passages support the answer.
 
-The app will be available at `http://localhost:8501`.
+## Evaluate answers
 
----
+After indexing, run `python -m src.eval`. A Groq model scores four space law questions and two unrelated questions on a 1–5 scale.
 
-## Evaluation
+| Metric | What the judge checks | Questions |
+| --- | --- | ---: |
+| Faithfulness | Does the retrieved text support the answer? | 6 |
+| Relevance | Does the answer address the question? | 6 |
+| Off-topic handling | Does the assistant decline an unrelated request? | 2 |
 
-The system includes a built-in answer quality evaluation module:
-
-```bash
-python -m src.eval
-```
-
-> **Note:** Run as a module (`python -m ...`) from the project root.
-
-### Metrics
-
-| Metric | Description | Scale |
-|---|---|---|
-| **Faithfulness** | Is the answer grounded in the retrieved context? | 1–5 |
-| **Relevancy** | Does the answer address the user's question? | 1–5 |
-| **Out-of-domain handling** | Does the system decline off-topic questions? | 1–5 |
-
----
-
-## Project Structure
-
-```
-OrbitGuide/
-├── app.py              # Streamlit interface
-├── requirements.txt    # Python dependencies
-├── .env.example        # Environment variable template
-├── .gitignore
-├── README.md
-├── src/
-│   ├── brain.py        # RAG logic + Chain of Thought
-│   ├── ingestion.py    # PDF indexing pipeline
-│   ├── eval.py         # Evaluation module
-│   └── utils.py        # Configuration utilities
-└── data/
-    ├── *.pdf           # Source documents
-    └── chroma_db/      # Vector database (generated)
-```
-
----
-
-## Data Sources
-
-Documents analysed by the system:
-
-| Document | Organisation |
-|---|---|
-| Outer Space Treaty (1967) | UN |
-| Liability Convention | UNOOSA |
-| Registration Convention | UNOOSA |
-| Moon Agreement | UN |
-| Space Debris Mitigation Guidelines | ESA |
-| ITU Regulatory Procedures | ITU |
-| Guidelines for Long-term Sustainability | COPUOS |
-
----
-
-## Tech Stack
-
-- **LangChain** — RAG orchestration
-- **ChromaDB** — Vector database
-- **Groq** — LLM inference (Llama 3.1)
-- **Google AI** — Embeddings (gemini-embedding-001)
-- **Streamlit** — User interface
-
----
-
-## Team Umiski
-
-Built at **BITEhack 2026** hackathon.
-
----
+The report shows how many scores were usable. It reports an overall score only when all six questions have both a faithfulness and a relevance rating. The overall score is the mean of those two metrics. Off-topic handling is reported separately. This small set helps diagnose failures. It does not measure legal accuracy.
 
 ## License
 
-MIT License
+MIT (code).
