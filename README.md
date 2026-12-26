@@ -4,19 +4,11 @@ OrbitGuide answers questions about space law in Polish. It uses retrieval-augmen
 
 **BITEhack 2026 · Team Umiski · Artificial Intelligence**
 
-## My contribution
-
-I’m Kamil Baran. My part of the hackathon was connecting document search to a working chat and designing a way to check its answers.
-
-- **[Retrieval and generation](src/brain.py)** — I built the initial LangChain pipeline to retrieve passages from Chroma and pass them to the model. I wrote a prompt that asked the model to distinguish an unrelated question from one the documents could not answer.
-- **[Chat interface](app.py)** — I connected the pipeline to a Streamlit chat and used session state to preserve the conversation across reruns.
-- **[Answer evaluation](src/eval.py)** — I wrote the first model-based checks for faithfulness and relevance. Separating them lets us identify answers that address the question but make claims the retrieved text does not support.
-
-The current code includes the team’s later work on bilingual query expansion, Groq integration, the interface and checks for off-topic questions.
+The [Streamlit chat](app.py) sends each question to a [LangChain pipeline](src/brain.py) that searches Chroma in Polish and English. The [evaluation script](src/eval.py) checks two separate failure modes. An answer can address the question while making unsupported claims, or stick to the retrieved text while missing the question.
 
 ## Corpus coverage
 
-After the hackathon, I added an [offline check](src/corpus.py) that runs the [ingestion](src/ingestion.py) loader and splitter on the [12 included PDFs](data/). Four of them produced no searchable text.
+The [offline coverage check](src/corpus.py) runs the [ingestion](src/ingestion.py) loader and splitter on the [12 included PDFs](data/). Four of them produced no searchable text.
 
 | Measure | Result with default settings |
 | --- | ---: |
@@ -78,7 +70,7 @@ python -m streamlit run app.py
 2. The retriever searches for the original question and model-generated variants in Polish and English. It keeps the first five distinct passages. If the original search fills all five slots, the variants add no context.
 3. The answer prompt includes those passages and up to six previous messages. The chat keeps the source pages with each answer.
 
-An earlier version turned the number of pages into a confidence score. I replaced that score with a [list of PDFs and page numbers](src/brain.py#L182-L196) because the page count alone tells us nothing about whether the passages support the answer.
+The [list of PDFs and page numbers](src/brain.py#L182-L196) shows which sources the model received. The number of pages alone cannot tell us whether they support a particular claim.
 
 ## Evaluate answers
 
