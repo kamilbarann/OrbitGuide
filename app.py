@@ -1,9 +1,11 @@
+from html import escape
+
 import streamlit as st
+
 from src.brain import get_astro_answer, get_rag_chain
 
 st.set_page_config(
     page_title="OrbitGuide",
-    page_icon="",
     layout="centered",
     initial_sidebar_state="collapsed",
 )
@@ -12,8 +14,6 @@ st.set_page_config(
 st.markdown(
     """
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
-    
     :root {
         --bg-primary: #0f1419;
         --bg-secondary: #192734;
@@ -25,7 +25,7 @@ st.markdown(
         --success: #00ba7c;
     }
     
-    * { font-family: 'Inter', sans-serif; }
+    .header, .msg-user, .msg-bot, .source { font-family: system-ui, sans-serif; }
     
     .stApp { background: linear-gradient(180deg, #0f1419 0%, #15202b 100%); }
     [data-testid="stAppViewContainer"] { background: transparent; }
@@ -68,15 +68,11 @@ st.markdown(
         margin: 10px 0;
         border-left: 3px solid var(--success);
     }
-    .msg-bot-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
     .msg-bot-label { color: var(--success); font-size: 0.75em; font-weight: 600; text-transform: uppercase; }
     .msg-bot-text { color: var(--text); font-size: 0.95em; line-height: 1.6; }
     
-    .conf { font-size: 0.7em; padding: 3px 8px; border-radius: 10px; }
-    .conf-high { background: rgba(0,186,124,0.15); color: #00ba7c; }
-    .conf-med { background: rgba(255,173,31,0.15); color: #ffad1f; }
-    .conf-low { background: rgba(244,33,46,0.15); color: #f4212e; }
-    
+    .msg-user-text, .msg-bot-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
     .source {
         background: var(--bg-primary);
         padding: 10px 14px;
@@ -84,15 +80,16 @@ st.markdown(
         margin: 6px 0;
         border: 1px solid var(--border);
         display: flex;
+        gap: 12px;
         justify-content: space-between;
     }
-    .source-name { color: var(--text); font-size: 0.85em; }
-    .source-pages { color: var(--text-muted); font-size: 0.75em; }
+    .source-name { color: var(--text); font-size: 0.85em; overflow-wrap: anywhere; }
+    .source-pages { color: #b6c6d3; font-size: 0.85em; flex-shrink: 0; }
     
     .empty { text-align: center; padding: 40px; color: var(--text-muted); }
     
     [data-testid="stChatInput"] > div { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 10px; }
-    [data-testid="stChatInput"] input { color: var(--text) !important; }
+    [data-testid="stChatInput"] textarea { color: var(--text) !important; }
     .streamlit-expanderHeader { background: var(--bg-card) !important; border: 1px solid var(--border) !important; border-radius: 6px !important; }
 </style>
 """,
@@ -110,105 +107,70 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Init
+
+def render_message(message):
+    """Render a turn and its original retrieval context, including on reruns."""
+    is_user = message["role"] == "user"
+    kind, label = ("user", "Pytanie") if is_user else ("bot", "OrbitGuide")
+    st.html(
+        f'<div class="msg-{kind}">'
+        f'<div class="msg-{kind}-label">{label}</div>'
+        f'<div class="msg-{kind}-text">{escape(message["content"])}</div>'
+        "</div>"
+    )
+
+    sources = message.get("sources", [])
+    if sources:
+        with st.expander(f"Dokumenty w kontekście modelu ({len(sources)})"):
+            st.caption("Numery stron dotyczą pliku PDF. Sprawdź odpowiedź w oryginale.")
+            for source in sources:
+                pages = ", ".join(map(str, source["pages"]))
+                page_label = f"str. {pages}" if pages else "brak numeru strony"
+                st.html(
+                    '<div class="source">'
+                    f'<span class="source-name">{escape(source["name"])}</span>'
+                    f'<span class="source-pages">{escape(page_label)}</span>'
+                    "</div>"
+                )
+
+
 try:
     with st.spinner("Inicjalizacja..."):
         get_rag_chain()
     st.markdown('<div class="status">System gotowy</div>', unsafe_allow_html=True)
-except Exception as e:
-    st.error(f"Blad: {e}")
+except FileNotFoundError:
+    st.error("Brak indeksu dokumentów. Uruchom python -m src.ingestion.")
+    st.stop()
+except Exception:
+    st.error("Nie udało się uruchomić aplikacji. Sprawdź konfigurację i indeks.")
     st.stop()
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+messages = st.session_state.setdefault("messages", [])
+for message in messages:
+    render_message(message)
 
-# History
-if st.session_state.messages:
-    for m in st.session_state.messages:
-        if m["role"] == "user":
-            st.markdown(f'<div class="msg-user"><div class="msg-user-label">Pytanie</div><div class="msg-user-text">{m["content"]}</div></div>', unsafe_allow_html=True)
-        else:
-            conf = m.get("confidence", 0)
-            is_greet = m.get("is_greeting", False)
-            if is_greet or conf == 0:
-                st.markdown(f'<div class="msg-bot"><div class="msg-bot-label">OrbitGuide</div><div class="msg-bot-text">{m["content"]}</div></div>', unsafe_allow_html=True)
-            else:
-                if conf > 70:
-                    conf_class, conf_label = "conf-high", "Wysoka"
-                elif conf > 40:
-                    conf_class, conf_label = "conf-med", "Srednia"
-                else:
-                    conf_class, conf_label = "conf-low", "Niska"
-                st.markdown(f'''<div class="msg-bot">
-                    <div class="msg-bot-header">
-                        <span class="msg-bot-label">OrbitGuide</span>
-                        <span class="conf {conf_class}">Pewnosc: {conf_label}</span>
-                    </div>
-                    <div class="msg-bot-text">{m["content"]}</div>
-                </div>''', unsafe_allow_html=True)
-else:
-    st.markdown('<div class="empty">Zadaj pytanie dotyczace prawa kosmicznego</div>', unsafe_allow_html=True)
+prompt = st.chat_input("Wpisz pytanie o prawo kosmiczne…")
+if not messages and not prompt:
+    st.markdown(
+        '<div class="empty">Przykładowe pytanie<br>'
+        'Czym jest obiekt kosmiczny w świetle prawa?</div>',
+        unsafe_allow_html=True,
+    )
 
-# Input
-if prompt := st.chat_input("Wpisz pytanie..."):
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    st.markdown(f'<div class="msg-user"><div class="msg-user-label">Pytanie</div><div class="msg-user-text">{prompt}</div></div>', unsafe_allow_html=True)
-
-    with st.spinner("Analizuje..."):
+if prompt:
+    question = {"role": "user", "content": prompt}
+    render_message(question)
+    with st.spinner("Szukam w dokumentach…"):
         try:
-            result = get_astro_answer(prompt, st.session_state.messages)
-            answer = result["answer"].replace("\\n", "\n")
-            confidence = result.get("confidence", 0)
-            is_greeting = result.get("is_greeting", False)
+            result = get_astro_answer(prompt, messages)
+        except Exception:
+            st.error("Nie udało się pobrać odpowiedzi. Spróbuj ponownie.")
+            st.stop()
 
-            if confidence > 70:
-                conf_class, conf_label = "conf-high", "Wysoka"
-            elif confidence > 40:
-                conf_class, conf_label = "conf-med", "Srednia"
-            else:
-                conf_class, conf_label = "conf-low", "Niska"
-
-            if is_greeting:
-                st.markdown(f'<div class="msg-bot"><div class="msg-bot-label">OrbitGuide</div><div class="msg-bot-text">{answer}</div></div>', unsafe_allow_html=True)
-            else:
-                st.markdown(
-                    f'''<div class="msg-bot">
-                        <div class="msg-bot-header">
-                            <span class="msg-bot-label">OrbitGuide</span>
-                            <span class="conf {conf_class}">Pewnosc: {conf_label}</span>
-                        </div>
-                        <div class="msg-bot-text">{answer}</div>
-                    </div>''',
-                    unsafe_allow_html=True,
-                )
-
-            # Sources
-            if not is_greeting and result["sources"]:
-                with st.expander("Zrodla", expanded=False):
-                    grouped = {}
-                    for src in result["sources"]:
-                        txt = src.get("text", "") if isinstance(src, dict) else str(src)
-                        if "📄" in txt:
-                            parts = txt.split("(str.")
-                            name = parts[0].replace("📄", "").strip()
-                            page = parts[1].replace(")", "").strip() if len(parts) > 1 else "?"
-                        else:
-                            name, page = txt, "?"
-                        name = name[:40] + "..." if len(name) > 40 else name
-                        if name not in grouped:
-                            grouped[name] = []
-                        grouped[name].append(page)
-                    
-                    for doc, pages in grouped.items():
-                        pages_str = ", ".join(sorted(set(pages), key=lambda x: int(x) if x.isdigit() else 0))
-                        st.markdown(f'<div class="source"><span class="source-name">{doc}</span><span class="source-pages">str. {pages_str}</span></div>', unsafe_allow_html=True)
-
-            st.session_state.messages.append({
-                "role": "assistant", 
-                "content": answer,
-                "confidence": confidence,
-                "is_greeting": is_greeting
-            })
-
-        except Exception as e:
-            st.error(f"Blad: {e}")
+    answer = {
+        "role": "assistant",
+        "content": result["answer"],
+        "sources": result["sources"],
+    }
+    messages.extend([question, answer])
+    render_message(answer)

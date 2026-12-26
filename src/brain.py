@@ -1,11 +1,8 @@
 import os
-from operator import itemgetter
+from pathlib import PureWindowsPath
 
-import streamlit as st
 from langchain_chroma import Chroma
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
-from langchain_core.runnables import RunnableParallel, RunnablePassthrough
+from langchain_core.prompts import PromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
 
@@ -182,15 +179,25 @@ Zwróć TYLKO 3 warianty, każdy w nowej linii, bez numeracji ani dodatkowych wy
     return _CACHED_CHAIN
 
 
+def group_sources(docs):
+    """Group context chunks by PDF, converting zero-based page indices once."""
+    grouped = {}
+    for doc in docs:
+        source = doc.metadata.get("source")
+        if not source:
+            continue
+        # Both POSIX and Windows paths can occur in a persisted index.
+        name = PureWindowsPath(source).name
+        pages = grouped.setdefault(name, set())
+        page = doc.metadata.get("page")
+        if type(page) is int and page >= 0:
+            pages.add(page + 1)
+
+    return [{"name": name, "pages": sorted(pages)} for name, pages in grouped.items()]
+
+
 def get_astro_answer(query_text, messages=None):
-    """
-    Główna funkcja do przetwarzania pytań użytkownika.
-    Zwraca odpowiedź, źródła i confidence - wszystko spójne z jednego wyszukiwania.
-    
-    Args:
-        query_text: Pytanie użytkownika
-        messages: Lista poprzednich wiadomości [{"role": "user/assistant", "content": "..."}]
-    """
+    """Return an answer and the PDF pages supplied to the model for this turn."""
     # Formatowanie historii rozmowy (ostatnie 3 wymiany)
     chat_history = ""
     if messages and len(messages) > 0:
@@ -212,147 +219,38 @@ def get_astro_answer(query_text, messages=None):
         "co robisz", "jak leci", "co u ciebie", "siemka", "yo", "elo",
         "witam", "dzięki", "dziękuję", "ok", "okej", "super", "fajnie"
     ]
-    query_lower = query_text.lower().strip()
-    
-    is_greeting = any(query_lower.startswith(g) or query_lower == g for g in greetings)
-    
-    # Dodatkowa detekcja: bardzo krótkie pytania bez słów kluczowych to prawdopodobnie small-talk
-    space_keywords = ["satelit", "kosm", "orbi", "rakiet", "rejestr", "traktat", "unoosa", "esa", "nasa", "prawo"]
-    has_space_keyword = any(kw in query_lower for kw in space_keywords)
-    is_short_non_space = len(query_lower.split()) <= 3 and not has_space_keyword
-    
-    is_small_talk = is_greeting or is_short_non_space
-    
+    is_greeting = query_text.lower().strip().rstrip("!?. ,") in greetings
     chain = get_rag_chain()
     result = chain({"question": query_text, "chat_history": chat_history})
-    
-    # Jeśli to powitanie/small-talk - nie pokazuj źródeł
-    if is_small_talk:
-        return {
-            "answer": result["answer"],
-            "sources": [],
-            "confidence": 100,
-            "is_greeting": True,
-        }
-    
+
     docs = result.get("docs", [])
-    
-    if not docs:
-        return {
-            "answer": "Brak danych w bazie dokumentacji.",
-            "sources": [],
-            "confidence": 0,
-        }
-
-    # Obliczanie źródeł z metadanych dokumentów (te same dokumenty które LLM widział)
-    detailed_sources = []
-    for doc in docs:
-        name = doc.metadata.get("source", "Nieznany plik")
-        page = doc.metadata.get("page", 0) + 1
-        # Usuwamy ścieżkę, zostawiamy tylko nazwę pliku
-        if "/" in name:
-            name = name.split("/")[-1]
-        detailed_sources.append({
-            "text": f"📄 {name} (str. {page})",
-            "score": 100  # Dokumenty już są przefiltrowane jako najbardziej trafne
-        })
-
-    # Confidence na podstawie liczby znalezionych dokumentów
-    # Więcej unikalnych dokumentów = większa pewność
-    unique_sources = len(set(d["text"] for d in detailed_sources))
-    confidence = min(100, unique_sources * 20)  # 5 unikalnych źródeł = 100%
+    if not docs and not is_greeting:
+        return {"answer": "Brak danych w bazie dokumentacji.", "sources": []}
 
     return {
         "answer": result["answer"],
-        "sources": detailed_sources,
-        "confidence": confidence,
+        "sources": [] if is_greeting else group_sources(docs),
     }
 
 
-
 def quick_chat():
-    # Kody kolorów do terminala
-    HEADER = "\033[95m"
-    BLUE = "\033[94m"
-    GREEN = "\033[92m"
-    YELLOW = "\033[93m"
-    RED = "\033[91m"
-    BOLD = "\033[1m"
-    ENDC = "\033[0m"
+    print("OrbitGuide (q / exit)")
+    while True:
+        try:
+            query = input("\nTy: ")
+        except EOFError:
+            break
+        if query.strip().lower() in {"q", "exit"}:
+            break
 
-    print(f"{HEADER}\n ORBITGUIDE - EXPERT EVALUATION{ENDC}")
-    print("Działasz jako: Lead Dev / Math Specialist")
-    print("-" * 60)
-
-    try:
-        while True:
-            query = input(f"\n{BOLD}Ty:{ENDC} ")
-            if query.lower() in ["q", "exit"]:
-                break
-
-            print(
-                f"{YELLOW}Analizuję trajektorię zapytania i przeszukuję bazę wektorową...{ENDC}",
-                end="\r",
-            )
-
-            # Wywołujemy logikę RAG
-            data = get_astro_answer(query)
-
-            # Czyścimy linię ładowania
-            print(" " * 80, end="\r")
-
-            # Kolorowanie statusu
-            if data["confidence"] > 80:
-                status_color = GREEN
-                status_text = "PEWNY"
-            elif data["confidence"] > 60:
-                status_color = YELLOW
-                status_text = "ŚREDNI"
-            else:
-                status_color = RED
-                status_text = "NIEPEWNY"
-
-            print(
-                f"\n🤖 AstroGuide [{status_color}{status_text}{ENDC} - {data['confidence']:.1f}%]:"
-            )
-
-            # --- PARSOWANIE CHAIN OF THOUGHT ---
-            raw_response = data["answer"]
-
-            # Sprawdzamy, czy model wygenerował sekcję odpowiedzi końcowej
-            split_keywords = ["Odpowiedź:", "Podsumowując:", "Wnioski:", "Answer:"]
-            split_idx = -1
-
-            for keyword in split_keywords:
-                idx = raw_response.rfind(keyword)
-                if idx != -1:
-                    split_idx = idx
-                    break
-
-            if split_idx != -1:
-                thinking_process = raw_response[:split_idx].strip()
-                final_answer = raw_response[split_idx:].strip()
-
-                print(f"{BLUE}PROCES MYŚLOWY:{ENDC}")
-                print(f"{BLUE}{thinking_process}{ENDC}")
-                print("-" * 30)
-                print(f"{BOLD}{final_answer}{ENDC}")
-            else:
-                print(raw_response)
-
-            # --- ANALIZA ŹRÓDEŁ ---
-            print(f"\n{HEADER}{'=' * 20} ANALIZA MATEMATYCZNA ŹRÓDEŁ {'=' * 20}{ENDC}")
-            if not data["sources"]:
-                print(f"{RED}Brak źródeł spełniających kryteria.{ENDC}")
-
-            for i, src in enumerate(data["sources"], 1):
-                # Wyświetlamy trafność każdego chunka
-                print(f"[{i}] {src['text']} | Trafność: {src['score']}%")
-
-            print("-" * 60)
-
-    except Exception as e:
-        print(f"{RED}Błąd krytyczny systemu: {e}{ENDC}")
+        result = get_astro_answer(query)
+        print(f"\nOrbitGuide: {result['answer']}")
+        if result["sources"]:
+            print("\nDokumenty w kontekście modelu:")
+            for source in result["sources"]:
+                pages = ", ".join(map(str, source["pages"]))
+                suffix = f" (str. {pages})" if pages else ""
+                print(f"- {source['name']}{suffix}")
 
 
 if __name__ == "__main__":
