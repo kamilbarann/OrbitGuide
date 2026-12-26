@@ -1,6 +1,6 @@
 import json
-import os
-import re
+from functools import lru_cache
+from statistics import mean
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -9,36 +9,27 @@ from langchain_groq import ChatGroq
 from src.brain import get_rag_chain
 from src.utils import get_config
 
-# Konfiguracja Sędziego (Groq)
-config = get_config()
 
-api_key = os.getenv("GROQ_API_KEY") or config.get("groq_api_key")
-
-judge_llm = ChatGroq(
-    model_name=config["judge_model"],
-    temperature=0,
-    api_key=api_key,
-)
+@lru_cache(maxsize=1)
+def get_judge():
+    """Defer configuration and client setup until a live evaluation."""
+    config = get_config()
+    return ChatGroq(model_name=config["judge_model"], temperature=0)
 
 
 def extract_json_from_text(text):
-    """Wyciąga JSON z odpowiedzi LLM."""
-    json_pattern = r"\{.*\}"
-    match = re.search(json_pattern, text, re.DOTALL)
-    if match:
-        try:
-            return json.loads(match.group())
-        except json.JSONDecodeError:
-            pass
-
-    # Fallback: szukanie ręczne dla skali 1-5
-    score_match = re.search(r'"score"\s*:\s*([1-5])', text)
-    reason_match = re.search(r'"reason"\s*:\s*"([^"]*)"', text)
-
-    if score_match and reason_match:
-        return {"score": int(score_match.group(1)), "reason": reason_match.group(1)}
-
-    return {"score": 1, "reason": "Błąd parsowania odpowiedzi sędziego"}
+    """Treat an unusable judge response as a failed evaluation, never as a low score."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("Missing judge assessment")
+    result = json.loads(text[start : end + 1])
+    score = result.get("score")
+    if type(score) is not int or not 1 <= score <= 5:
+        raise ValueError("Expected an integer score from 1 to 5")
+    reason = result.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("Missing judge explanation")
+    return result
 
 
 def evaluate_faithfulness(answer, context_text):
@@ -67,7 +58,7 @@ def evaluate_faithfulness(answer, context_text):
     Odpowiedz WYŁĄCZNIE w JSON: {{"score": <1-5>, "reason": "<krótki powód po polsku>"}}
     """)
 
-    chain = prompt | judge_llm | StrOutputParser()
+    chain = prompt | get_judge() | StrOutputParser()
     raw_response = chain.invoke({"answer": answer, "context": context_text})
     return extract_json_from_text(raw_response)
 
@@ -95,7 +86,7 @@ def evaluate_relevancy(question, answer):
     Odpowiedz WYŁĄCZNIE w JSON: {{"score": <1-5>, "reason": "<krótki powód po polsku>"}}
     """)
 
-    chain = prompt | judge_llm | StrOutputParser()
+    chain = prompt | get_judge() | StrOutputParser()
     raw_response = chain.invoke({"question": question, "answer": answer})
     return extract_json_from_text(raw_response)
 
@@ -127,15 +118,9 @@ def evaluate_out_of_domain(question, answer):
     Odpowiedz WYŁĄCZNIE w JSON: {{"score": <1-5>, "in_domain": <true/false>, "reason": "<krótki powód>"}}
     """)
 
-    chain = prompt | judge_llm | StrOutputParser()
+    chain = prompt | get_judge() | StrOutputParser()
     raw_response = chain.invoke({"question": question, "answer": answer})
-    result = extract_json_from_text(raw_response)
-    
-    # Zapewnij że in_domain jest w wyniku
-    if "in_domain" not in result:
-        result["in_domain"] = True
-    
-    return result
+    return extract_json_from_text(raw_response)
 
 
 def run_evaluation():
@@ -143,7 +128,7 @@ def run_evaluation():
     print("\n" + "=" * 60)
     print("🚀 ORBITGUIDE - EWALUACJA SYSTEMU RAG")
     print("=" * 60)
-    print("Sędzia: Groq/Llama3 | Skala: 1-5")
+    print(f"Sędzia: Groq/{get_judge().model_name} | Skala: 1-5")
     print("-" * 60)
 
     # Pytania testowe - podzielone na kategorie
@@ -169,7 +154,7 @@ def run_evaluation():
     for item in test_questions:
         q = item["q"]
         q_type = item["type"]
-        
+
         print(f"\n📌 Pytanie [{q_type.upper()}]: {q}")
 
         try:
@@ -184,7 +169,7 @@ def run_evaluation():
             # Ocena wierności i trafności
             faith_result = evaluate_faithfulness(answer, context_text)
             rel_result = evaluate_relevancy(q, answer)
-            
+
             results["faithfulness"].append(faith_result["score"])
             results["relevancy"].append(rel_result["score"])
 
@@ -198,45 +183,32 @@ def run_evaluation():
                 print(f"   📊 Obsługa poza domeną: {ood_result['score']}/5 → {ood_result['reason']}")
 
         except Exception as e:
-            print(f"   ❌ Błąd oceny: {e}")
+            print(f"   Błąd oceny ({type(e).__name__}). Pominięto brakujące wyniki.")
 
         print("-" * 60)
 
-    # Raport końcowy
-    print("\n" + "=" * 60)
-    print("📈 RAPORT KOŃCOWY")
-    print("=" * 60)
-    
-    avg_faith = sum(results["faithfulness"]) / len(results["faithfulness"]) if results["faithfulness"] else 0
-    avg_rel = sum(results["relevancy"]) / len(results["relevancy"]) if results["relevancy"] else 0
-    avg_ood = sum(results["out_of_domain"]) / len(results["out_of_domain"]) if results["out_of_domain"] else 0
-    
-    print(f"✅ Średnia Wierność (Faithfulness):     {avg_faith:.2f} / 5.0")
-    print(f"✅ Średnia Trafność (Relevancy):        {avg_rel:.2f} / 5.0")
-    if results["out_of_domain"]:
-        print(f"✅ Obsługa pytań poza domeną:           {avg_ood:.2f} / 5.0")
-    
-    # Ogólna ocena
-    overall = (avg_faith + avg_rel) / 2
-    print(f"\n🏆 OCENA OGÓLNA: {overall:.2f} / 5.0")
-    
-    if overall >= 4.0:
-        print("   Status: DOSKONAŁY 🌟")
-    elif overall >= 3.0:
-        print("   Status: DOBRY ✓")
-    elif overall >= 2.0:
-        print("   Status: WYMAGA POPRAWY ⚠️")
-    else:
-        print("   Status: KRYTYCZNY ❌")
+    print("\nRaport końcowy")
+    total = len(test_questions)
+    off_topic = sum(q["type"] == "out_of_domain" for q in test_questions)
+    averages = {}
+    for key, label, expected in [
+        ("faithfulness", "Wierność", total),
+        ("relevancy", "Trafność", total),
+        ("out_of_domain", "Obsługa pytań poza domeną", off_topic),
+    ]:
+        scores = results[key]
+        averages[key] = mean(scores) if scores else None
+        value = f"{averages[key]:.2f}/5" if scores else "brak ocen"
+        print(f"{label}: {value} ({len(scores)}/{expected})")
 
-    print("=" * 60)
-    
-    return {
-        "faithfulness": avg_faith,
-        "relevancy": avg_rel,
-        "out_of_domain": avg_ood,
-        "overall": overall,
-    }
+    # The overall score averages the two metrics evaluated on every question.
+    averages["overall"] = None
+    if len(results["faithfulness"]) == len(results["relevancy"]) == total:
+        averages["overall"] = (averages["faithfulness"] + averages["relevancy"]) / 2
+        print(f"Ocena ogólna: {averages['overall']:.2f}/5")
+    else:
+        print("Brakuje ocen wierności lub trafności. Pominięto ocenę ogólną.")
+    return averages
 
 
 if __name__ == "__main__":
