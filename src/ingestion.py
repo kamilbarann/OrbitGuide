@@ -3,53 +3,35 @@ import shutil
 import time
 
 from langchain_chroma import Chroma
-from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from tqdm import tqdm
 
+from src.corpus import load_corpus, report
 from src.utils import get_config
 
 
 def run_ingestion():
     config = get_config()
 
-    # 1. Przygotowanie ścieżek
-    DATA_PATH = "data/"  # PDFy od NASA, ESA, UNOOSA
     CHROMA_PATH = config["chroma_path"]
-
-    # Czyszczenie starej bazy, żeby nie dublować danych
-    if os.path.exists(CHROMA_PATH):
-        print(f"Usuwanie starej bazy w {CHROMA_PATH}...")
-        shutil.rmtree(CHROMA_PATH)
-
-    # 2. Ładowanie dokumentów
-    print("Ładowanie dokumentów z folderu data/...")
-    loader = DirectoryLoader(
-        DATA_PATH, glob="**/*.pdf", loader_cls=PyPDFLoader, show_progress=True
-    )
-
-    raw_documents = loader.load()
-    print(f"Załadowano {len(raw_documents)} stron dokumentacji.")
-
-    # 3. Podział tekstu na mniejsze fragmenty (Chunking)
-    text_splitter = RecursiveCharacterTextSplitter(
+    chunks, coverage = load_corpus(
+        config["data_path"],
         chunk_size=config["chunk_size"],
         chunk_overlap=config["chunk_overlap"],
-        length_function=len,
-        add_start_index=True,
     )
+    report(coverage)
+    if not chunks:
+        raise ValueError("No text chunks found. The existing index was left untouched.")
 
-    print("Dzielenie dokumentów na fragmenty...")
-    chunks = text_splitter.split_documents(raw_documents)
-    print(f"Utworzono {len(chunks)} fragmentów wiedzy.")
-
-    # 4. Inicjalizacja modelu Embeddingów
     embeddings = GoogleGenerativeAIEmbeddings(
         model="models/gemini-embedding-001", google_api_key=config["google_api_key"]
     )
 
-    # 5. Budowa bazy wektorowej ChromaDB z BATCHINGIEM
+    # Only replace the index after local extraction and client setup succeed.
+    if os.path.exists(CHROMA_PATH):
+        print(f"Usuwanie starej bazy w {CHROMA_PATH}...")
+        shutil.rmtree(CHROMA_PATH)
+
+    # Budowa bazy wektorowej ChromaDB z BATCHINGIEM
     # Free tier Google: 100 requests/minute, więc przetwarzamy w małych paczkach
     BATCH_SIZE = 20  # Ilość dokumentów na raz
     DELAY_BETWEEN_BATCHES = 15  # Sekund między paczkami (aby nie przekroczyć limitu)
@@ -102,10 +84,4 @@ def run_ingestion():
 
 
 if __name__ == "__main__":
-    if not os.path.exists("data"):
-        os.makedirs("data")
-        print(
-            "Utworzono folder 'data/'. Wrzuć tam swoje pliki PDF i uruchom ponownie."
-        )
-    else:
-        run_ingestion()
+    run_ingestion()

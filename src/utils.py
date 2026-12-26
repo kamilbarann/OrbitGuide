@@ -2,6 +2,9 @@ import os
 
 from dotenv import load_dotenv
 
+DEFAULT_CHUNK_SIZE = 2000
+DEFAULT_CHUNK_OVERLAP = 200
+
 
 def get_config():
     load_dotenv()
@@ -19,8 +22,8 @@ def get_config():
             "EMBEDDING_MODEL", "models/gemini-embedding-001"
         ),  # Embeddingi
         # Parametry RAG
-        "chunk_size": int(os.getenv("CHUNK_SIZE", 2000)),
-        "chunk_overlap": int(os.getenv("CHUNK_OVERLAP", 200)),
+        "chunk_size": int(os.getenv("CHUNK_SIZE", DEFAULT_CHUNK_SIZE)),
+        "chunk_overlap": int(os.getenv("CHUNK_OVERLAP", DEFAULT_CHUNK_OVERLAP)),
         "retrieval_k": int(os.getenv("RETRIEVAL_K", 5)),
         "temperature": float(os.getenv("TEMPERATURE", 0)),
         "judge_model": os.getenv("JUDGE_MODEL"),  # Model sędziego
