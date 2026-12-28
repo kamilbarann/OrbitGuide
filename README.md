@@ -1,10 +1,20 @@
 # OrbitGuide
 
-OrbitGuide answers questions about space law in Polish. It uses retrieval-augmented generation (RAG) to search a collection of mostly English PDFs and shows readers which pages the model saw.
+OrbitGuide answers questions in Polish about space law. It uses retrieval-augmented generation (RAG) to search a collection of mostly English PDFs and shows readers which pages the model saw.
 
 **BITEhack 2026 · Team Umiski · Artificial Intelligence**
 
 The [Streamlit chat](app.py) sends each question to a [LangChain pipeline](src/brain.py) that searches Chroma in Polish and English. The [evaluation script](src/eval.py) checks two separate failure modes. An answer can address the question while making unsupported claims, or stick to the retrieved text while missing the question.
+
+## Check one question without an API key
+
+> Czym jest obiekt kosmiczny w świetle prawa?
+>
+> *How does the law define a space object?*
+
+This question comes from the [evaluation set](src/eval.py). Open the [registration toolkit](data/toolkit_on_good_registration_practices.pdf) at **PDF page 31** (printed page 19). Under *National definition of space objects*, the toolkit reproduces Article I(b) of the Registration Convention. That passage is available to the retriever even though the standalone convention produced no text.
+
+This is a manual reference for checking a run. The chat lists the pages supplied to the model. A retrieved page can be unrelated to a particular claim, so check the original document before relying on an answer.
 
 ## Corpus coverage
 
@@ -16,17 +26,7 @@ The [offline coverage check](src/corpus.py) runs the [ingestion](src/ingestion.p
 | Pages with non-empty extracted text | **276 of 328** |
 | Text chunks available for indexing | **428** |
 
-Two of those files are the [Registration Convention](data/Convention_on_Registration_of_Objects_Launched_into_Outer_Space.pdf) and the [Liability Convention](data/Convention_on_International_Liability_for_Damage_Caused_by_Space_Objects.pdf). The loader does not perform OCR. Even a non-empty page can contain extraction errors.
-
-### A question you can check by hand
-
-> Czym jest obiekt kosmiczny w świetle prawa?
->
-> *How does the law define a space object?*
-
-This question comes from the [evaluation set](src/eval.py). Open the [registration toolkit](data/toolkit_on_good_registration_practices.pdf) at **PDF page 31** (printed page 19). Under *National definition of space objects*, the toolkit reproduces Article I(b) of the Registration Convention. That passage is available to the retriever even though the standalone convention produced no text.
-
-This is a manual reference for checking a run. The chat lists the pages supplied to the model. A retrieved page can be unrelated to a particular claim, so check the original document before relying on an answer.
+Two of the four PDFs with no extracted text are the [Registration Convention](data/Convention_on_Registration_of_Objects_Launched_into_Outer_Space.pdf) and the [Liability Convention](data/Convention_on_International_Liability_for_Damage_Caused_by_Space_Objects.pdf). The loader does not perform OCR. Even a non-empty page can contain extraction errors.
 
 ## Run locally
 
